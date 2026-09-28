@@ -96,12 +96,21 @@ class GitExecutor:
             raise SyncAbortedError(f"Sync execution failed: {e}") from e
     
     def _create_backup(self, dest: Path) -> str:
-        """Create backup branch with current HEAD."""
-        timestamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
-        backup_name = f"backup-sync-{timestamp}"
+        """Create a unique backup branch with current HEAD."""
         current = git_run("rev-parse", "HEAD", cwd=dest)
-        subprocess.run(["git", "branch", backup_name, current], cwd=dest, check=True)
-        return backup_name
+        base = datetime.utcnow().strftime("%Y%m%d-%H%M%S-%f")
+        for suffix in range(100):
+            suffix_text = "" if suffix == 0 else f"-{suffix}"
+            backup_name = f"backup-sync-{base}{suffix_text}"
+            exists = subprocess.run(
+                ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{backup_name}"],
+                cwd=dest,
+                check=False,
+            )
+            if exists.returncode != 0:
+                subprocess.run(["git", "branch", backup_name, current], cwd=dest, check=True)
+                return backup_name
+        raise SyncAbortedError("unable to allocate a unique backup branch")
     
     def _remove_empty_parents(self, parent: Path, dest: Path):
         """Remove empty parent directories recursively."""

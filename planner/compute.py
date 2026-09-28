@@ -226,6 +226,8 @@ def _list_worktree_files(root: Path) -> Set[Path]:
         dirnames[:] = [d for d in dirnames if d != ".git"]
         current_dir = Path(current_root)
         for filename in filenames:
+            if filename == ".git":
+                continue
             file_path = current_dir / filename
             files.add(file_path.relative_to(root))
     return files

@@ -9,6 +9,8 @@ from pathlib import Path
 RUNTIME_PATHS = (
     "sync_worktree.py",
     "cli",
+    "rpc",
+    "runtime",
     "config",
     "core",
     "executor",

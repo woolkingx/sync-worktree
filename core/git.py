@@ -1,7 +1,6 @@
-"""Git command wrappers with error handling and caching."""
+"""Git command wrappers with error handling."""
 
 import subprocess
-from functools import lru_cache
 from pathlib import Path
 from typing import List, Tuple, Optional
 
@@ -36,13 +35,11 @@ def git_try(*args, cwd=None, timeout=30) -> Tuple[bool, str]:
         return False, ""
 
 
-@lru_cache(maxsize=128)
 def git_revparse_head(cwd: Path) -> str:
-    """Get HEAD commit SHA of a worktree (cached)."""
+    """Get the current HEAD commit SHA of a worktree."""
     return git_run("rev-parse", "HEAD", cwd=cwd)
 
 
-@lru_cache(maxsize=128)
 def git_tracked_files(cwd: Path) -> List[Path]:
     """Get all tracked files (git ls-files)."""
     output = git_run("ls-files", cwd=cwd)
