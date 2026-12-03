@@ -77,4 +77,4 @@ config
 - Runtime：已實作唯一 JSON-RPC 2.0 route，CLI 只有 `help`、`config`、`worktree`、`check`、`sync` 五個 service 入口。
 - RPC service model：五個入口與 owner/module 對齊；`CheckService` read-only，`SyncService` 是唯一 target-content write boundary。
 - Recovery：本 handbook 定義 blocked、stale、partial、failed、unsupported、contradictory state 的 recovery contract；每項 runtime adoption 由獨立測試證明。
-- Publication：local Git 只使用 GitLab；GitHub/Codeberg 是 GitLab release 的公開 projection。
+- Publication：GitLab 已停用；公開遠端為 GitHub 與 Codeberg，僅從 `release` worktree 推送 `release` 分支。
