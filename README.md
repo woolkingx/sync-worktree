@@ -2,7 +2,7 @@
 
 AI decision support for Git worktree operations with bounded policy-gated synchronization.
 
-Current version: `0.5.19`
+Current version: `0.6.0`
 
 The supported entry point is `sync_worktree.py`. Its only public interface is the five-service JSON-RPC 2.0 surface:
 
