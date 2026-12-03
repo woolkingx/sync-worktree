@@ -1,7 +1,5 @@
 """Configuration loader: loads Rule (immutable) + Settings (mutable)."""
 
-import json
-from dataclasses import asdict
 from typing import Tuple
 
 from .rule import RuleConfig, rule_config_path
@@ -21,11 +19,7 @@ def load_all(topology: TopologyContext, cli_overrides: dict = None) -> Tuple[Rul
     rule_path = rule_config_path(topology)
     if not rule_path.exists():
         # Auto-generate default rule config, but require explicit review
-        default_rule = RuleConfig.default()
-        # Write it out
-        rule_path.parent.mkdir(parents=True, exist_ok=True)
-        import json
-        rule_path.write_text(json.dumps(asdict(default_rule), indent=2))
+        RuleConfig.default().save(rule_path)
         raise ConfigError(
             f"Rule config not found. Created default at: {rule_path}\n"
             f"Please review and customize it before using sync-worktree."

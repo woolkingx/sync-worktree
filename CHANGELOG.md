@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-04
+
+### Added
+
+- Canonical JSON-RPC 2.0 runtime surface with five service owners (`help`, `config`, `worktree`, `check`, `sync`), freshness-guarded `plan_hash` replay, and post-sync verification.
+- `GitAdapter` (`core/git.py`), `SyncStateStore` (`core/state.py`), `CheckResult` (`runtime/services/check.py`), and `PlanComputationError` (`core/exceptions.py`) domain boundaries.
+
+### Changed
+
+- `RuleConfig` now owns target CRUD (`upsert_target`, `delete_target`) and validated persistence (`save`).
+- `GitExecutor`, `WorktreeService`, `SyncService`, `planner`, and `reporting/ai_context` route Git and verification-state operations through `GitAdapter` and `SyncStateStore`.
+
+### Fixed
+
+- `worktree.create` now defaults to creating a blank 0-parent orphan worktree unless `--source` is explicitly provided or the branch already exists, preventing history and file leakage.
+- `GitAdapter.branch_exists` now uses `git show-ref --verify --quiet` instead of `git branch --list`.
+
 ## [0.5.19] - 2026-05-28
 
 ### Fixed

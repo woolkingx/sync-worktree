@@ -1,23 +1,16 @@
 """唯一 target-content write boundary."""
 
 import hashlib
-import json
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-import policy  # noqa: F401
-
-from config.loader import load_all
+from core.git import GitAdapter
+from core.state import SyncStateStore
 from executor.git import GitExecutor
-from planner.compute import compute_plan
-from planner.identity import plan_hash
-from policy.base import PolicyContext, PolicyEngine, load_policies
-from reporting.json_reporter import JSONReporter
 from rpc.dispatcher import RpcService
-from rpc.errors import INVALID_PARAMS, RpcBoundaryError
 
 from runtime.services.base import RuntimeContext, params_object
+from runtime.services.check import evaluate_check
 
 
 class SyncService(RpcService):
@@ -30,34 +23,14 @@ class SyncService(RpcService):
     def methods(self) -> Mapping[str, Any]:
         return {"run": self.run}
 
-    def _prepare(self, values: dict):
-        topology = self._context.topology(values)
-        rule, settings = load_all(topology, cli_overrides={})
-        target = self._context.require_string(values, "target")
-        plan = compute_plan(topology, rule, settings, target, source_override=values.get("source"))
-        if plan is None:
-            raise RpcBoundaryError(INVALID_PARAMS, f"unable to compute plan for target: {target}")
-        context = PolicyContext(
-            operation="sync",
-            target_name=target,
-            target_config=plan.target_config,
-            source_path=plan.source,
-            dest_path=plan.dest,
-            source_branch=plan.source_branch,
-            dest_branch=plan.dest_branch,
-            sync_files=plan.sync_files,
-            excluded_files=plan.excluded_files,
-            actions=plan.actions,
-            git_state={"source_commit": plan.source_commit, "source_branch": plan.source_branch},
-            policy_params={},
-        )
-        validation = PolicyEngine(load_policies(rule, target)).validate(context, strict=False)
-        report = json.loads(JSONReporter().format(plan, validation, settings, full=bool(values.get("full"))))
-        return topology, settings, plan, validation, report
-
     def run(self, params: Any) -> dict:
         values = params_object(params)
-        topology, settings, plan, validation, report = self._prepare(values)
+        checked = evaluate_check(self._context, values)
+        topology = checked.topology
+        settings = checked.settings
+        plan = checked.plan
+        validation = checked.validation
+        report = checked.report
         force = bool(values.get("force"))
         apply = bool(values.get("apply"))
         if validation.has_errors:
@@ -72,10 +45,9 @@ class SyncService(RpcService):
         expected_plan_hash = values.get("plan_hash")
         if not isinstance(expected_plan_hash, str) or not expected_plan_hash:
             return self._outcome("approval_required", plan, report, validation, reason="missing_plan_hash")
-        actual_plan_hash = plan_hash(plan)
-        if expected_plan_hash != actual_plan_hash:
+        if expected_plan_hash != checked.plan_hash:
             return self._outcome("stale", plan, report, validation, reason="plan_hash_mismatch")
-        expected_source = self._git_head(plan.source)
+        expected_source = GitAdapter().rev_parse_head(plan.source)
         if expected_source != plan.source_commit:
             return self._outcome("stale", plan, report, validation, reason="source_changed_before_apply")
         try:
@@ -120,12 +92,6 @@ class SyncService(RpcService):
                     },
                 },
             }
-
-    @staticmethod
-    def _git_head(path: Path) -> str:
-        import subprocess
-        result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=path, capture_output=True, text=True, check=False)
-        return result.stdout.strip()
 
     @staticmethod
     def _action_paths(plan) -> list[str]:
@@ -199,27 +165,12 @@ class SyncService(RpcService):
 
     @staticmethod
     def _write_state(topology, plan, validation, result, verification) -> None:
-        path = topology.git_internal / "sync-worktree.state.json"
-        state = {}
-        if path.exists():
-            try:
-                state = json.loads(path.read_text())
-            except (OSError, json.JSONDecodeError):
-                state = {}
-        timestamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        last_sync = state.setdefault("last_sync", {})
-        last_sync[plan.target_name] = {
-            "timestamp": timestamp,
-            "source_commit": plan.source_commit,
-            "files_synced": result.get("files_copied", 0),
-            "files_deleted": result.get("files_deleted", 0),
-            "file_hashes": SyncService._hash_paths(plan.dest, SyncService._managed_paths(plan)),
-            "verified": verification["passed"],
-        }
-        state["last_run"] = {
-            "timestamp": timestamp,
-            "mode": "apply",
-            "checks_passed": bool(validation.valid),
-            "target": plan.target_name,
-        }
-        path.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n")
+        SyncStateStore(topology.git_internal).record_sync(
+            plan.target_name,
+            source_commit=plan.source_commit,
+            files_synced=result.get("files_copied", 0),
+            files_deleted=result.get("files_deleted", 0),
+            file_hashes=SyncService._hash_paths(plan.dest, SyncService._managed_paths(plan)),
+            verified=verification["passed"],
+            checks_passed=bool(validation.valid),
+        )

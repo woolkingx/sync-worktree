@@ -1,11 +1,11 @@
 """Git topology detection and context management."""
 
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple, Literal
+from typing import List, Optional, Literal
 
 from .exceptions import GitCommandError, TopologyError
+from .git import GitAdapter
 
 
 @dataclass(frozen=True)
@@ -37,57 +37,6 @@ def find_project_root(start: Path) -> Optional[Path]:
     return None
 
 
-def _git_run(*args, cwd=None, timeout=30) -> str:
-    """Run git command, return stdout. Raises on failure."""
-    result = subprocess.run(
-        ["git"] + list(args),
-        cwd=cwd, capture_output=True, text=True, timeout=timeout,
-    )
-    if result.returncode != 0:
-        raise GitCommandError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
-    return result.stdout.strip()
-
-
-def _git_try(*args, cwd=None, timeout=30) -> Tuple[bool, str]:
-    """Run git command, return (success, stdout)."""
-    result = subprocess.run(
-        ["git"] + list(args),
-        cwd=cwd, capture_output=True, text=True, timeout=timeout,
-    )
-    return result.returncode == 0, result.stdout.strip()
-
-
-def _git_parse_worktrees(git_common: Path) -> List[dict]:
-    """Parse `git worktree list --porcelain` into structured data."""
-    try:
-        result = subprocess.run(
-            ["git", "worktree", "list", "--porcelain"],
-            cwd=git_common, capture_output=True, text=True, timeout=30,
-        )
-        if result.returncode != 0:
-            return []
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return []
-    
-    worktrees = []
-    current = {}
-    for line in result.stdout.splitlines():
-        if not line:
-            if current and not current.get("bare"):
-                worktrees.append(current)
-            current = {}
-        elif line.startswith("worktree "):
-            current["path"] = Path(line.split(" ", 1)[1])
-        elif line == "bare":
-            current["bare"] = True
-        elif line.startswith("branch "):
-            ref = line.split(" ", 1)[1]
-            current["branch"] = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ref
-    if current and not current.get("bare"):
-        worktrees.append(current)
-    return worktrees
-
-
 def _find_containing_worktree(cwd: Path, worktrees: List[dict]) -> Optional[Path]:
     """Find which worktree contains the given path."""
     for wt in worktrees:
@@ -96,21 +45,6 @@ def _find_containing_worktree(cwd: Path, worktrees: List[dict]) -> Optional[Path
             return wt["path"]
         except ValueError:
             continue
-    return None
-
-
-def _current_branch_in_worktree(worktree: Path) -> Optional[str]:
-    """Get current branch name for a given worktree."""
-    try:
-        result = subprocess.run(
-            ["git", "branch", "--show-current"],
-            cwd=worktree, capture_output=True, text=True, timeout=10,
-        )
-        if result.returncode == 0:
-            branch = result.stdout.strip()
-            return branch if branch else None
-    except Exception:
-        pass
     return None
 
 
@@ -129,12 +63,14 @@ def detect_topology(cwd: Path) -> TopologyContext:
     if project_root is None:
         raise TopologyError("Not inside a sync-worktree project (missing .bare/ or .git/)")
     
+    git = GitAdapter()
+
     # Step 2: Check for bare repo (.bare/ exists)
     bare_dir = project_root / ".bare"
     if bare_dir.is_dir():
         # Bare mode: worktrees are siblings of .bare/
         # Determine which worktree we're in
-        worktrees = _git_parse_worktrees(bare_dir)
+        worktrees = git.parse_worktrees(bare_dir)
         cwd_wt = _find_containing_worktree(start, worktrees)
         
         return TopologyContext(
@@ -142,13 +78,13 @@ def detect_topology(cwd: Path) -> TopologyContext:
             project_root=project_root,
             git_internal=bare_dir,
             cwd_worktree=cwd_wt or start,
-            current_branch=_current_branch_in_worktree(cwd_wt) if cwd_wt else None
+            current_branch=git.current_branch(cwd_wt) if cwd_wt else None
         )
     
     # Step 3: Non-bare: use git commands to detect
     try:
-        git_common = Path(_git_run("rev-parse", "--git-common-dir", cwd=str(start)))
-        git_dir = Path(_git_run("rev-parse", "--git-dir", cwd=str(start)))
+        git_common = Path(git.run("rev-parse", "--git-common-dir", cwd=start))
+        git_dir = Path(git.run("rev-parse", "--git-dir", cwd=start))
     except GitCommandError as e:
         raise TopologyError(f"Git command failed: {e}")
     
@@ -158,7 +94,7 @@ def detect_topology(cwd: Path) -> TopologyContext:
     git_dir = (effective_base / git_dir).resolve()
     
     # Check if this is a worktree (multiple worktrees exist)
-    worktrees = _git_parse_worktrees(git_common)
+    worktrees = git.parse_worktrees(git_common)
     if len(worktrees) > 1:
         # Worktree mode
         cwd_wt = _find_containing_worktree(start, worktrees)
@@ -187,5 +123,5 @@ def detect_topology(cwd: Path) -> TopologyContext:
         project_root=project_root,
         git_internal=git_dir,
         cwd_worktree=project_root,
-        current_branch=_current_branch_in_worktree(project_root)
+        current_branch=git.current_branch(project_root)
     )

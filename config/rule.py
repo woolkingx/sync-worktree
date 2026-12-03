@@ -4,9 +4,12 @@ import json
 import re
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple
 
 from core.exceptions import ConfigError
+
+
+_UNSET = object()
 
 
 # =========== Data Structures ===========
@@ -186,6 +189,81 @@ class RuleConfig:
         for pat in self.policies.enabled:
             if _wildcard_match(code, pat): return True
         return False
+
+    def upsert_target(
+        self,
+        name: str,
+        *,
+        role: Optional[str] = None,
+        description: Any = _UNSET,
+        source: Any = _UNSET,
+        overrides: Optional[Dict[str, Any]] = None,
+        allow_existing: bool = True,
+    ) -> Tuple["RuleConfig", TargetBinding, bool]:
+        """Return a validated RuleConfig with the target binding created or updated."""
+        if not name:
+            raise ConfigError("target name must be non-empty")
+        existing = self.targets.get(name)
+        if existing is not None and not allow_existing:
+            raise ConfigError(f"target already exists: {name}")
+
+        effective_role = role if role is not None else (existing.role if existing else "deployment")
+        if effective_role not in self.roles:
+            raise ConfigError(f"role not found: {effective_role}")
+
+        if overrides is not None and not isinstance(overrides, dict):
+            raise ConfigError("overrides must be an object")
+
+        merged_overrides = _deep_merge(
+            existing.overrides if existing else {},
+            overrides or {},
+        )
+        effective_description = (
+            description if description is not _UNSET
+            else (existing.description if existing else None)
+        )
+        effective_source = (
+            source if source is not _UNSET
+            else (existing.source if existing else None)
+        )
+        binding = TargetBinding(
+            role=effective_role,
+            description=effective_description,
+            source=effective_source,
+            overrides=merged_overrides,
+        )
+        targets = dict(self.targets)
+        targets[name] = binding
+        updated = RuleConfig(
+            version=self.version,
+            roles=self.roles,
+            targets=targets,
+            policies=self.policies,
+        )
+        updated._validate()
+        return updated, binding, existing is None
+
+    def delete_target(self, name: str) -> "RuleConfig":
+        """Return a validated RuleConfig with the named target removed."""
+        if name not in self.targets:
+            raise ConfigError(f"target not found: {name}")
+        targets = dict(self.targets)
+        del targets[name]
+        updated = RuleConfig(
+            version=self.version,
+            roles=self.roles,
+            targets=targets,
+            policies=self.policies,
+        )
+        updated._validate()
+        return updated
+
+    def save(self, path: Path) -> Path:
+        """Validate invariants and persist rule config to disk."""
+        self._validate()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False) + "\n")
+        return path
 
 
 def _wildcard_match(code: str, pattern: str) -> bool:

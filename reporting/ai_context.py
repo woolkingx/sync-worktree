@@ -4,9 +4,7 @@ Exports complete repository state as structured JSON for AI agents.
 Single entry point: export_context()
 """
 
-import json
 import hashlib
-import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -16,37 +14,20 @@ from core.topology import detect_topology
 from config.loader import load_all
 from planner.compute import compute_plan
 from policy.base import load_policies, PolicyEngine
-from core.git import git_status_porcelain
+from core.git import GitAdapter, git_status_porcelain
+from core.state import SyncStateStore
 from reporting.report import build_report, report_to_dict, wrap_report
 
 
+_GIT = GitAdapter()
+
+
 def _git_try(*args, cwd=None, timeout=30) -> Tuple[bool, str]:
-    result = subprocess.run(
-        ["git"] + list(args), cwd=cwd,
-        capture_output=True, text=True, timeout=timeout
-    )
-    return result.returncode == 0, result.stdout.strip()
+    return _GIT.try_run(*args, cwd=cwd, timeout=timeout)
 
 
 def _parse_worktree_porcelain(cwd: Path) -> List[Dict]:
-    ok, out = _git_try("worktree", "list", "--porcelain", cwd=cwd)
-    if not ok:
-        return []
-    worktrees, current = [], {}
-    for line in out.splitlines():
-        if not line:
-            if current and not current.get("bare"):
-                worktrees.append(current)
-            current = {}
-        elif line.startswith("worktree "):
-            current["path"] = Path(line.split(" ", 1)[1])
-        elif line.startswith("branch "):
-            current["branch"] = line.split(" ", 1)[1]
-        elif line.startswith("HEAD "):
-            current["head"] = line.split(" ", 1)[1]
-    if current and not current.get("bare"):
-        worktrees.append(current)
-    return worktrees
+    return _GIT.parse_worktrees(cwd)
 
 
 def _simplify_name(branch: Optional[str], path: Path) -> str:
@@ -74,14 +55,7 @@ def _simplify_ref(ref: Optional[str]) -> Optional[str]:
 
 
 def _load_sync_state(git_internal: Path) -> Dict[str, Any]:
-    state_path = git_internal / "sync-worktree.state.json"
-    if not state_path.exists():
-        return {}
-    try:
-        data = json.loads(state_path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return SyncStateStore(git_internal).load()
 
 
 def _extract_last_sync(state: Dict[str, Any], target_name: str) -> Optional[Dict[str, Any]]:
